@@ -24,10 +24,17 @@ public class SenderActivity extends Activity {
     private static final int REQ_CAPTURE = 1001;
     private static final int UDP_PORT = 47800;
 
+    // 清晰度三档：长边像素（0=原始分辨率）、码率
+    private static final String[] Q_NAME = {"流畅", "高清", "原画"};
+    private static final int[] Q_MAX = {960, 1920, 0};
+    private static final int[] Q_BIT = {2_000_000, 6_000_000, 12_000_000};
+
     private MediaProjectionManager mpm;
     private EditText ipEt;
     private EditText pinEt;
     private TextView statusTv;
+    private Button qualityBtn;
+    private int quality = 1;   // 默认高清
     private String targetIp;
     private String targetPin;
 
@@ -52,6 +59,14 @@ public class SenderActivity extends Activity {
         searchBtn.setText("搜索投影仪");
         searchBtn.setOnClickListener(v -> discover());
         ll.addView(searchBtn);
+
+        qualityBtn = new Button(this);
+        qualityBtn.setText("清晰度：" + Q_NAME[quality] + "（点我切换）");
+        qualityBtn.setOnClickListener(v -> {
+            quality = (quality + 1) % Q_NAME.length;
+            qualityBtn.setText("清晰度：" + Q_NAME[quality] + "（点我切换）");
+        });
+        ll.addView(qualityBtn);
 
         ipEt = new EditText(this);
         ipEt.setHint("投影仪IP（自动发现或手动填）");
@@ -139,6 +154,8 @@ public class SenderActivity extends Activity {
             svc.putExtra("data", data);
             svc.putExtra("ip", targetIp);
             svc.putExtra("pin", targetPin);
+            svc.putExtra("maxSize", Q_MAX[quality]);
+            svc.putExtra("bitrate", Q_BIT[quality]);
             if (Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(svc);
             } else {
