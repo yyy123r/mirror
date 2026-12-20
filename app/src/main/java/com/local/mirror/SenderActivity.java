@@ -7,10 +7,14 @@ import android.graphics.Color;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
 import android.view.WindowManager;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -24,17 +28,39 @@ public class SenderActivity extends Activity {
     private static final int REQ_CAPTURE = 1001;
     private static final int UDP_PORT = 47800;
 
-    // 清晰度三档：长边像素（0=原始分辨率）、码率
-    private static final String[] Q_NAME = {"流畅", "高清", "原画"};
-    private static final int[] Q_MAX = {960, 1920, 0};
-    private static final int[] Q_BIT = {2_000_000, 6_000_000, 12_000_000};
+    // ===== 清晰度：长边像素，0 = 原机分辨率不缩放 =====
+    private static final String[] RES_LABEL = {
+            "360p（长边 640）",
+            "480p（长边 854）",
+            "540p（长边 960）",
+            "720p（长边 1280）",
+            "900p（长边 1600）",
+            "1080p（长边 1920）",
+            "1440p（长边 2560）",
+            "原机分辨率（不缩放）"
+    };
+    private static final int[] RES_EDGE = {640, 854, 960, 1280, 1600, 1920, 2560, 0};
+
+    // ===== 帧率 =====
+    private static final String[] FPS_LABEL = {
+            "10 帧/秒（最省带宽）",
+            "15 帧/秒",
+            "20 帧/秒",
+            "24 帧/秒",
+            "30 帧/秒（推荐）",
+            "45 帧/秒",
+            "60 帧/秒（最流畅）"
+    };
+    private static final int[] FPS_VALUE = {10, 15, 20, 24, 30, 45, 60};
 
     private MediaProjectionManager mpm;
     private EditText ipEt;
     private EditText pinEt;
     private TextView statusTv;
-    private Button qualityBtn;
-    private int quality = 1;   // 默认高清
+    private Spinner resSpinner;
+    private Spinner fpsSpinner;
+    private int resIndex = 5;   // 默认 1080p
+    private int fpsIndex = 4;   // 默认 30 帧
     private String targetIp;
     private String targetPin;
 
@@ -60,13 +86,21 @@ public class SenderActivity extends Activity {
         searchBtn.setOnClickListener(v -> discover());
         ll.addView(searchBtn);
 
-        qualityBtn = new Button(this);
-        qualityBtn.setText("清晰度：" + Q_NAME[quality] + "（点我切换）");
-        qualityBtn.setOnClickListener(v -> {
-            quality = (quality + 1) % Q_NAME.length;
-            qualityBtn.setText("清晰度：" + Q_NAME[quality] + "（点我切换）");
+        ll.addView(makeLabel("清晰度（数字越大越清楚，也越吃网）"));
+        resSpinner = makeSpinner(RES_LABEL, resIndex);
+        resSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { resIndex = pos; }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
         });
-        ll.addView(qualityBtn);
+        ll.addView(resSpinner);
+
+        ll.addView(makeLabel("帧率（网差就选小一点）"));
+        fpsSpinner = makeSpinner(FPS_LABEL, fpsIndex);
+        fpsSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { fpsIndex = pos; }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        ll.addView(fpsSpinner);
 
         ipEt = new EditText(this);
         ipEt.setHint("投影仪IP（自动发现或手动填）");
@@ -95,6 +129,24 @@ public class SenderActivity extends Activity {
         ll.addView(stopBtn);
 
         setContentView(ll);
+    }
+
+    private TextView makeLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.LTGRAY);
+        tv.setTextSize(14);
+        tv.setPadding(0, 20, 0, 4);
+        return tv;
+    }
+
+    private Spinner makeSpinner(String[] items, int selected) {
+        Spinner sp = new Spinner(this);
+        ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
+        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sp.setAdapter(ad);
+        sp.setSelection(selected);
+        return sp;
     }
 
     private void discover() {
@@ -154,8 +206,9 @@ public class SenderActivity extends Activity {
             svc.putExtra("data", data);
             svc.putExtra("ip", targetIp);
             svc.putExtra("pin", targetPin);
-            svc.putExtra("maxSize", Q_MAX[quality]);
-            svc.putExtra("bitrate", Q_BIT[quality]);
+            svc.putExtra("maxSize", RES_EDGE[resIndex]);
+            svc.putExtra("fps", FPS_VALUE[fpsIndex]);
+            // 码率不传：MirrorService 会按 分辨率×帧率 自动算
             if (Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(svc);
             } else {
