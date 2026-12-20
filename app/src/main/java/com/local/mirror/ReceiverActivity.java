@@ -40,9 +40,6 @@ public class ReceiverActivity extends Activity {
     private static final int UDP_PORT = 47800;
     public static final int TCP_PORT = 8899;
 
-    // 配对码在本次 App 运行期间固定，退出接收端页面再进来也不会变
-    private static String sharedPin = null;
-
     private volatile boolean running = true;
     private String pin;
     private String localIp;
@@ -53,6 +50,10 @@ public class ReceiverActivity extends Activity {
 
     // 并发连接限制：最多 4 个
     private final Semaphore clientLimit = new Semaphore(4);
+
+    // 保存监听 socket 的引用，退出页面时好关掉（这就是“第一次配对码必错”的根源）
+    private ServerSocket serverSocket = null;
+    private DatagramSocket udpSocket = null;
 
     // 当前视频尺寸 + 画面模式（点投影仪画面切换）
     private int videoW = 0, videoH = 0;
@@ -67,10 +68,8 @@ public class ReceiverActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
 
-        if (sharedPin == null) {
-            sharedPin = String.format("%06d", new Random().nextInt(1000000));
-        }
-        pin = sharedPin;
+        // 每次进入接收端页面都重新生成（和以前一样），100000~999999 无前导 0
+        pin = String.valueOf(100000 + new Random().nextInt(900000));
 
         localIp = getLocalIp();
 
@@ -129,28 +128,34 @@ public class ReceiverActivity extends Activity {
 
     private void startUdpResponder() {
         new Thread(() -> {
-            try (DatagramSocket udp = new DatagramSocket(UDP_PORT)) {
+            try {
+                udpSocket = new DatagramSocket(UDP_PORT);
                 byte[] buf = new byte[256];
                 while (running) {
                     DatagramPacket p = new DatagramPacket(buf, buf.length);
-                    udp.receive(p);
+                    udpSocket.receive(p);
                     String msg = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
                     if ("LMC_DISCOVER".equals(msg)) {
                         byte[] out = ("LMC_OFFER|" + TCP_PORT).getBytes(StandardCharsets.UTF_8);
                         DatagramPacket rp = new DatagramPacket(out, out.length, p.getAddress(), p.getPort());
-                        udp.send(rp);
+                        udpSocket.send(rp);
                     }
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+            } finally {
+                try { if (udpSocket != null) udpSocket.close(); } catch (Exception ignored) {}
+                udpSocket = null;
+            }
         }).start();
     }
 
     // 每个连接独立线程，受 Semaphore 限制
     private void startTcpServer() {
         new Thread(() -> {
-            try (ServerSocket ss = new ServerSocket(TCP_PORT)) {
+            try {
+                serverSocket = new ServerSocket(TCP_PORT);
                 while (running) {
-                    Socket client = ss.accept();
+                    Socket client = serverSocket.accept();
                     if (!clientLimit.tryAcquire()) {
                         try { client.close(); } catch (Exception ignored) {}
                         continue;
@@ -163,7 +168,11 @@ public class ReceiverActivity extends Activity {
                         }
                     }).start();
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+            } finally {
+                try { if (serverSocket != null) serverSocket.close(); } catch (Exception ignored) {}
+                serverSocket = null;
+            }
         }).start();
     }
 
@@ -340,6 +349,9 @@ public class ReceiverActivity extends Activity {
     @Override
     protected void onDestroy() {
         running = false;
+        // 关键：退出页面时把监听的端口关掉，否则下次进来端口还被旧页面占着
+        try { if (serverSocket != null) serverSocket.close(); } catch (Exception ignored) {}
+        try { if (udpSocket != null) udpSocket.close(); } catch (Exception ignored) {}
         super.onDestroy();
     }
 }
