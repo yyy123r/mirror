@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.MediaCodec;
@@ -14,11 +15,14 @@ import android.media.MediaFormat;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.util.DisplayMetrics;
 import android.view.Surface;
 import android.view.WindowManager;
+import android.widget.Toast;
 
 import java.io.DataOutputStream;
 import java.io.InputStream;
@@ -33,6 +37,7 @@ public class MirrorService extends Service {
 
     private static final String CHANNEL_ID = "mirror";
     private static final int NOTIF_ID = 1;
+
     public static volatile boolean isRunning = false;
 
     private volatile boolean running = false;
@@ -45,27 +50,49 @@ public class MirrorService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startForeground(NOTIF_ID, buildNotification("正在准备投屏"));
-        if (isRunning) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_ID, buildNotification("正在准备投屏"),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            } else {
+                startForeground(NOTIF_ID, buildNotification("正在准备投屏"));
+            }
+        } catch (Exception e) {
+            fail("前台服务启动失败: " + e.getMessage());
             return START_NOT_STICKY;
         }
+
+        if (isRunning) return START_NOT_STICKY;
         if (intent == null) {
             stopSelf();
             return START_NOT_STICKY;
         }
+
         int resultCode = intent.getIntExtra("resultCode", -1);
         Intent data = intent.getParcelableExtra("data");
         String ip = intent.getStringExtra("ip");
         String pin = intent.getStringExtra("pin");
+
         if (resultCode == -1 || data == null || ip == null || pin == null) {
-            stopSelf();
+            fail("启动参数缺失");
             return START_NOT_STICKY;
         }
+
         isRunning = true;
         running = true;
         worker = new Thread(() -> runMirror(resultCode, data, ip, pin));
         worker.start();
+
         return START_NOT_STICKY;
+    }
+
+    private void fail(String msg) {
+        updateNotification(msg);
+        new Handler(Looper.getMainLooper()).post(() ->
+                Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show());
+        isRunning = false;
+        running = false;
+        stopSelf();
     }
 
     private Notification buildNotification(String text) {
@@ -99,42 +126,56 @@ public class MirrorService extends Service {
         MediaCodec encoder = null;
         Socket socket = null;
         PowerManager.WakeLock wl = null;
+
         try {
-            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            MediaProjectionManager mpm = (MediaProjectionManager)
+                    getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             mp = mpm.getMediaProjection(resultCode, data);
             if (mp == null) {
-                updateNotification("获取录屏权限失败");
+                fail("获取录屏权限失败");
                 return;
             }
+
+            mp.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    running = false;
+                }
+            }, null);
+
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LocalMirror:send");
             wl.acquire(60 * 60 * 1000L);
 
+            updateNotification("正在连接投影仪 " + ip);
             socket = new Socket();
             socket.connect(new InetSocketAddress(ip, ReceiverActivity.TCP_PORT), 5000);
             socket.setTcpNoDelay(true);
+
             OutputStream os = socket.getOutputStream();
             InputStream is = socket.getInputStream();
 
-            // ===== 挑战-应答认证 =====
             String challengeLine = H264Util.readLineRaw(is);
             if (!challengeLine.startsWith("LMC_CHALLENGE|")) {
-                updateNotification("协议错误");
+                fail("协议错误");
                 return;
             }
-            byte[] nonce = H264Util.fromHex(challengeLine.substring("LMC_CHALLENGE|".length()));
+            byte[] nonce = H264Util.fromHex(
+                    challengeLine.substring("LMC_CHALLENGE|".length()));
             byte[] pinBytes = pin.getBytes(StandardCharsets.UTF_8);
             byte[] hmac = H264Util.hmacSha256(pinBytes, nonce);
-            os.write(("LMC_AUTH|" + H264Util.toHex(hmac) + "\n").getBytes(StandardCharsets.UTF_8));
+            os.write(("LMC_AUTH|" + H264Util.toHex(hmac) + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
             os.flush();
+
             String resp = H264Util.readLineRaw(is);
             if (!"OK".equals(resp)) {
-                updateNotification("配对码错误");
+                fail("配对码错误");
                 return;
             }
-            // ===== 认证结束 =====
 
             updateNotification("已连接，正在启动编码...");
+
             WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
             DisplayMetrics dm = new DisplayMetrics();
             wm.getDefaultDisplay().getMetrics(dm);
@@ -145,25 +186,32 @@ public class MirrorService extends Service {
             int encH = Math.max(16, (((int) (origH * scale)) / 16) * 16);
 
             MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", encW, encH);
-            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             fmt.setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000);
             fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
             fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
 
             encoder = MediaCodec.createEncoderByType("video/avc");
             encoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+
             Surface inputSurface = encoder.createInputSurface();
             encoder.start();
-            vd = mp.createVirtualDisplay("LocalMirrorVD", encW, encH, dm.densityDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, inputSurface, null, null);
+
+            vd = mp.createVirtualDisplay("LocalMirrorVD",
+                    encW, encH, dm.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    inputSurface, null, null);
 
             DataOutputStream dos = new DataOutputStream(os);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean configSent = false;
+
             updateNotification("投屏中... 保持手机亮屏");
 
             while (running) {
                 int idx = encoder.dequeueOutputBuffer(info, 10000);
+
                 if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat outFmt = encoder.getOutputFormat();
                     byte[] sps = H264Util.toBytes(outFmt.getByteBuffer("csd-0"));
@@ -175,6 +223,7 @@ public class MirrorService extends Service {
                 } else if (idx >= 0) {
                     ByteBuffer buf = encoder.getOutputBuffer(idx);
                     int flags = info.flags;
+
                     if ((flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                         if (!configSent && buf != null && info.size > 0) {
                             byte[] raw = new byte[info.size];
@@ -205,7 +254,7 @@ public class MirrorService extends Service {
                 }
             }
         } catch (Exception e) {
-            updateNotification("连接断开: " + e.getMessage());
+            fail("异常: " + e.getClass().getSimpleName() + " " + e.getMessage());
         } finally {
             running = false;
             if (vd != null) vd.release();
@@ -220,11 +269,13 @@ public class MirrorService extends Service {
                 try { socket.close(); } catch (Exception ignored) {}
             }
             if (wl != null && wl.isHeld()) wl.release();
+            isRunning = false;
             stopSelf();
         }
     }
 
-    private void sendConfig(DataOutputStream dos, int w, int h, byte[] sps, byte[] pps) throws Exception {
+    private void sendConfig(DataOutputStream dos, int w, int h,
+                            byte[] sps, byte[] pps) throws Exception {
         dos.writeInt(1);
         dos.writeInt(w);
         dos.writeInt(h);
@@ -239,9 +290,7 @@ public class MirrorService extends Service {
     public void onDestroy() {
         isRunning = false;
         running = false;
-        if (worker != null) {
-            worker.interrupt();
-        }
+        if (worker != null) worker.interrupt();
         super.onDestroy();
     }
 }
