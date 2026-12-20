@@ -288,7 +288,7 @@ public class ReceiverActivity extends Activity {
                     byte[] frame = new byte[len];
                     dis.readFully(frame);
                     if (decoder != null) {
-                        if (queue.size() > 18) queue.poll();
+                        while (queue.size() > 3) queue.poll();
                         queue.offer(frame);
                     }
                 } else {
