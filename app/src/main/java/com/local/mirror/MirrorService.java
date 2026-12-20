@@ -75,7 +75,10 @@ public class MirrorService extends Service {
         String ip = intent.getStringExtra("ip");
         String pin = intent.getStringExtra("pin");
         int maxSize = intent.getIntExtra("maxSize", 1920);
-        int bitrate = intent.getIntExtra("bitrate", 6_000_000);
+        int fps = intent.getIntExtra("fps", 30);
+        if (fps < 5) fps = 5;
+        if (fps > 60) fps = 60;
+        int bitrate = intent.getIntExtra("bitrate", 0);   // 0 = 自动
 
         if (resultCode != android.app.Activity.RESULT_OK || data == null || ip == null || pin == null) {
             fail("启动参数缺失");
@@ -84,7 +87,7 @@ public class MirrorService extends Service {
 
         isRunning = true;
         running = true;
-        worker = new Thread(() -> runMirror(resultCode, data, ip, pin, maxSize, bitrate));
+        worker = new Thread(() -> runMirror(resultCode, data, ip, pin, maxSize, fps, bitrate));
         worker.start();
 
         return START_NOT_STICKY;
@@ -124,7 +127,8 @@ public class MirrorService extends Service {
         nm.notify(NOTIF_ID, buildNotification(text));
     }
 
-    private void runMirror(int resultCode, Intent data, String ip, String pin, int maxSize, int bitrate) {
+    private void runMirror(int resultCode, Intent data, String ip, String pin,
+                           int maxSize, int fps, int bitrate) {
         MediaProjection mp = null;
         VirtualDisplay vd = null;
         MediaCodec encoder = null;
@@ -188,12 +192,12 @@ public class MirrorService extends Service {
             float scale = maxSize <= 0 ? 1f : Math.min(1f, (float) maxSize / Math.max(origW, origH));
             int encW = Math.max(16, (((int) (origW * scale)) / 16) * 16);
             int encH = Math.max(16, (((int) (origH * scale)) / 16) * 16);
-            int fps = 30;
+            int useBitrate = bitrate > 0 ? bitrate : autoBitrate(encW, encH, fps);
 
             MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", encW, encH);
             fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+            fmt.setInteger(MediaFormat.KEY_BIT_RATE, useBitrate);
             fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
             fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
 
@@ -240,11 +244,12 @@ public class MirrorService extends Service {
                         }
                         encW = neW;
                         encH = neH;
+                        int nbitrate = bitrate > 0 ? bitrate : autoBitrate(encW, encH, fps);
 
                         MediaFormat nfmt = MediaFormat.createVideoFormat("video/avc", encW, encH);
                         nfmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-                        nfmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+                        nfmt.setInteger(MediaFormat.KEY_BIT_RATE, nbitrate);
                         nfmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
                         nfmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
 
@@ -322,6 +327,14 @@ public class MirrorService extends Service {
             isRunning = false;
             stopSelf();
         }
+    }
+
+    // 按 分辨率×帧率 估算码率：1080p30 ≈ 6 Mbps，720p30 ≈ 2.8 Mbps
+    private static int autoBitrate(int w, int h, int fps) {
+        long b = (long) w * h * fps / 10;
+        if (b < 1_000_000) b = 1_000_000;
+        if (b > 30_000_000) b = 30_000_000;
+        return (int) b;
     }
 
     private void sendConfig(DataOutputStream dos, int w, int h,
