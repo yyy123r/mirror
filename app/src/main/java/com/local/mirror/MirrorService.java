@@ -68,12 +68,13 @@ public class MirrorService extends Service {
             return START_NOT_STICKY;
         }
 
-        int resultCode = intent.getIntExtra("resultCode", -1);
+        // 修复：RESULT_OK 本身就是 -1，默认值不能再用 -1，否则成功会被当成“参数缺失”
+        int resultCode = intent.getIntExtra("resultCode", 0);
         Intent data = intent.getParcelableExtra("data");
         String ip = intent.getStringExtra("ip");
         String pin = intent.getStringExtra("pin");
 
-        if (resultCode == -1 || data == null || ip == null || pin == null) {
+        if (resultCode != android.app.Activity.RESULT_OK || data == null || ip == null || pin == null) {
             fail("启动参数缺失");
             return START_NOT_STICKY;
         }
