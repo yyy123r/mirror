@@ -49,7 +49,6 @@ public class MirrorService extends Service {
         return null;
     }
 
-    
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         try {
@@ -76,9 +75,14 @@ public class MirrorService extends Service {
         String ip = intent.getStringExtra("ip");
         String pin = intent.getStringExtra("pin");
         int maxSize = intent.getIntExtra("maxSize", 1920);
-        int fps = intent.getIntExtra("fps", 30);
-        if (fps < 5) fps = 5;
-        if (fps > 60) fps = 60;
+
+        // 注意：fps 会被下面的 Lambda 捕获，被 if 改过就不能直接捕获了，
+        // 所以先用 fpsRaw 改好，再放进 final 的 fps 里。
+        int fpsRaw = intent.getIntExtra("fps", 30);
+        if (fpsRaw < 5) fpsRaw = 5;
+        if (fpsRaw > 60) fpsRaw = 60;
+        final int fps = fpsRaw;
+
         int bitrate = intent.getIntExtra("bitrate", 0);   // 0 = 自动
 
         if (resultCode != android.app.Activity.RESULT_OK || data == null || ip == null || pin == null) {
