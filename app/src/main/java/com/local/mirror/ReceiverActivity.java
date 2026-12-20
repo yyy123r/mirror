@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.DataInputStream;
 import java.io.InputStream;
@@ -37,7 +38,10 @@ import java.util.concurrent.TimeUnit;
 public class ReceiverActivity extends Activity {
 
     private static final int UDP_PORT = 47800;
-    public static final int TCP_PORT = 8899; // 改为 public，供 Service 引用
+    public static final int TCP_PORT = 8899;
+
+    // 配对码在本次 App 运行期间固定，退出接收端页面再进来也不会变
+    private static String sharedPin = null;
 
     private volatile boolean running = true;
     private String pin;
@@ -50,6 +54,10 @@ public class ReceiverActivity extends Activity {
     // 并发连接限制：最多 4 个
     private final Semaphore clientLimit = new Semaphore(4);
 
+    // 当前视频尺寸 + 画面模式（点投影仪画面切换）
+    private int videoW = 0, videoH = 0;
+    private boolean fillMode = false; // false=适应屏幕（完整显示），true=铺满（会裁边）
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -59,8 +67,11 @@ public class ReceiverActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
 
-        // 6 位配对码
-        pin = String.format("%06d", new Random().nextInt(1000000));
+        if (sharedPin == null) {
+            sharedPin = String.format("%06d", new Random().nextInt(1000000));
+        }
+        pin = sharedPin;
+
         localIp = getLocalIp();
 
         root = new FrameLayout(this);
@@ -80,12 +91,23 @@ public class ReceiverActivity extends Activity {
         statusTv.setPadding(24, 16, 24, 16);
         statusTv.setText("接收端已启动\n本机IP: " + localIp + "\n配对码: " + pin + "\n等待手机连接...");
         FrameLayout.LayoutParams tvLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP);
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         root.addView(statusTv, tvLp);
 
         setContentView(root);
+
+        // 投屏时点一下画面：在「适应屏幕」和「铺满屏幕」之间切换
+        root.setOnClickListener(v -> {
+            if (videoW > 0 && videoH > 0) {
+                fillMode = !fillMode;
+                adjustSurface(videoW, videoH);
+                Toast.makeText(this,
+                        fillMode ? "画面：铺满屏幕（可能裁边）" : "画面：适应屏幕（完整显示）",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
 
         surfaceView.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
@@ -154,7 +176,7 @@ public class ReceiverActivity extends Activity {
             InputStream is = client.getInputStream();
             OutputStream os = client.getOutputStream();
 
-            // ===== 挑战-应答认证（替换原来的明文 LMC_AUTH|pin）=====
+            // ===== 挑战-应答认证 =====
             SecureRandom sr = new SecureRandom();
             byte[] nonce = new byte[16];
             sr.nextBytes(nonce);
@@ -178,7 +200,9 @@ public class ReceiverActivity extends Activity {
             os.flush();
             // ===== 认证结束 =====
 
-            updateStatus("手机已认证，等待画面流...");
+            // 认证通过后把顶部提示文字藏起来，不再遮住画面
+            runOnUiThread(() -> statusTv.setVisibility(View.GONE));
+
             DataInputStream dis = new DataInputStream(is);
 
             while (running && surfaceReady) {
@@ -249,7 +273,6 @@ public class ReceiverActivity extends Activity {
                         }
                     });
                     pump.start();
-                    updateStatus("投屏中...\n配对码: " + pin);
                 } else if (type == 2) {
                     int len = dis.readInt();
                     if (len <= 0 || len > 4 * 1024 * 1024) return;
@@ -264,6 +287,7 @@ public class ReceiverActivity extends Activity {
                 }
             }
         } catch (Exception e) {
+            runOnUiThread(() -> statusTv.setVisibility(View.VISIBLE));
             updateStatus("连接断开，等待重新连接...\n配对码: " + pin);
         } finally {
             if (pump != null) pump.interrupt();
@@ -272,17 +296,25 @@ public class ReceiverActivity extends Activity {
                 try { decoder.release(); } catch (Exception ignored) {}
             }
             try { client.close(); } catch (Exception ignored) {}
+            runOnUiThread(() -> statusTv.setVisibility(View.VISIBLE));
         }
     }
 
     private void adjustSurface(int w, int h) {
+        videoW = w;
+        videoH = h;
         int pw = root.getWidth();
         int ph = root.getHeight();
         if (pw <= 0 || ph <= 0 || w <= 0 || h <= 0) return;
-        float scale = Math.min((float) pw / w, (float) ph / h);
+
+        float scale = fillMode
+                ? Math.max((float) pw / w, (float) ph / h)   // 铺满：可能裁边
+                : Math.min((float) pw / w, (float) ph / h);  // 适应：完整显示
         int nw = Math.max(1, (int) (w * scale));
         int nh = Math.max(1, (int) (h * scale));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(nw, nh, Gravity.CENTER);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(nw, nh);
+        lp.gravity = Gravity.CENTER;
         surfaceView.setLayoutParams(lp);
     }
 
